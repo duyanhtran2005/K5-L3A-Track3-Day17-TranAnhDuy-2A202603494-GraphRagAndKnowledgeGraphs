@@ -26,16 +26,25 @@ def format_chunks(chunks: list[dict]) -> str:
     return "\n\n".join(f"[{c['slug']}] {c['text']}" for c in chunks)
 
 
+def _strong_answer(prompt: str, system: str, max_tokens: int) -> str:
+    answer = llm.chat(prompt, system=system, tier="strong", max_tokens=max_tokens).strip()
+    if not answer and max_tokens < 2048:
+        answer = llm.chat(prompt, system=system, tier="strong", max_tokens=2048).strip()
+    if not answer:
+        raise RuntimeError("The answer model returned no text.")
+    return answer
+
+
 def generate(question: str, context: str, max_tokens: int = 500) -> str:
     prompt = f"Context:\n{context}\n\nQuestion: {question}\n\nAnswer:"
-    return llm.chat(prompt, system=ANSWER_SYSTEM, tier="strong", max_tokens=max_tokens).strip()
+    return _strong_answer(prompt, ANSWER_SYSTEM, max_tokens)
 
 
 def closed_book(question: str) -> dict:
     """No retrieval at all: what does the model 'know' about a fictional SDK? (expect hallucination)"""
-    text = llm.chat(f"Question about the Graph Nexus JavaScript SDK: {question}\nAnswer concisely.",
-                    system="You are a helpful JavaScript expert.", tier="strong", max_tokens=500)
-    return {"answer": text.strip(), "pages": [], "context_tokens": 0}
+    text = _strong_answer(f"Question about the Graph Nexus JavaScript SDK: {question}\nAnswer concisely.",
+                          "You are a helpful JavaScript expert.", 500)
+    return {"answer": text, "pages": [], "context_tokens": 0}
 
 
 def answer(question: str, k: int = 6, strategy: str = "heading") -> dict:

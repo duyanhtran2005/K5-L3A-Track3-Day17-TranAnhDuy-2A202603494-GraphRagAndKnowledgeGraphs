@@ -75,17 +75,43 @@ def tool_follow_links(slug: str) -> list[dict]:
 TOOLS = {"search": tool_search, "open_page": tool_open_page, "follow_links": tool_follow_links}
 
 
-def _context(evidence: dict[str, dict]) -> str:
-    text = format_chunks(list(evidence.values()))
-    return text[-MAX_EVIDENCE_CHARS:] if len(text) > MAX_EVIDENCE_CHARS else text
+def _visible_evidence(evidence: dict[str, dict]) -> list[dict]:
+    visible = []
+    remaining = MAX_EVIDENCE_CHARS
+    for item in reversed(evidence.values()):
+        separator = 2 if visible else 0
+        prefix = len(item["slug"]) + 3
+        if remaining <= prefix + separator:
+            break
+        length = prefix + separator + len(item["text"])
+        if length > remaining:
+            if not visible:
+                visible.append({**item, "text": item["text"][:remaining - prefix]})
+            break
+        visible.append(item)
+        remaining -= length
+    return list(reversed(visible))
 
 
 # --------------------------------------------------------------------------- agent
 def judge(question: str, evidence: dict[str, dict], history: list[dict]) -> dict:
     """Ask the fast model for a sufficiency verdict + next action. Always returns a dict with
     keys sufficient (bool), missing (str), action (str), arg (str)."""
-    # Part 3 — TODO: build the prompt (question, evidence, previous actions), call llm.chat with
-    raise NotImplementedError("TODO(Part 3): build the prompt (question, evidence, previous actions), call llm.chat with")
+    actions = [{"action": step["action"], "arg": step["arg"]} for step in history]
+    prompt = (f"Question: {question}\n\nPrevious actions: {json.dumps(actions)}\n\n"
+              f"Evidence:\n{format_chunks(_visible_evidence(evidence))}")
+    verdict = llm.parse_json(llm.chat(prompt, system=JUDGE_SYSTEM, tier="fast"), default={})
+    if not isinstance(verdict, dict):
+        verdict = {}
+    sufficient = verdict.get("sufficient") is True
+    missing = verdict.get("missing")
+    action = verdict.get("action")
+    arg = verdict.get("arg")
+    arg = arg.strip() if isinstance(arg, str) else ""
+    if sufficient or not isinstance(action, str) or action not in TOOLS or not arg:
+        action, arg = "answer", ""
+    return {"sufficient": sufficient, "missing": missing if isinstance(missing, str) else "",
+            "action": action, "arg": arg}
 
 
 def answer(question: str, max_steps: int = 4) -> dict:
@@ -98,8 +124,27 @@ def answer(question: str, max_steps: int = 4) -> dict:
     3. generate(question, context). Record whether the last verdict was sufficient: that is the
        signal for *selective generation* (you may abstain when it is False).
     """
-    # Part 3 — TODO: implement the loop described above
-    raise NotImplementedError("TODO(Part 3): implement the loop described above")
+    evidence = {item["id"]: item for item in TOOLS["search"](question)}
+    trace = []
+    sufficient = False
+    for _ in range(max_steps):
+        step = judge(question, evidence, trace)
+        trace.append(step)
+        sufficient = step["sufficient"]
+        if step["action"] == "answer":
+            break
+        new_items = {item["id"]: item for item in TOOLS[step["action"]](step["arg"])
+                     if item["id"] not in evidence}
+        step["added"] = list(new_items)
+        if not new_items:
+            break
+        evidence.update(new_items)
+
+    visible = _visible_evidence(evidence)
+    context = format_chunks(visible)
+    return {"answer": generate(question, context), "pages": list(dict.fromkeys(item["slug"] for item in visible)),
+            "steps": len(trace), "sufficient": sufficient, "trace": trace,
+            "context_tokens": llm.approx_tokens(context)}
 
 
 if __name__ == "__main__":
